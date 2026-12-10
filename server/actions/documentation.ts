@@ -9,6 +9,8 @@ import { AIError, getAI, logAIError, type AIProvider } from "@/lib/ai";
 import { summarizeChat } from "@/lib/ai/summarize";
 import { imagePlaceholder } from "@/lib/attachments";
 import { docToText, stepsToDoc, textToDoc } from "@/lib/tiptap";
+import { chatAccess } from "@/server/auth/access";
+import { requireUser } from "@/server/auth/dal";
 import { db, schema } from "@/server/db";
 import { findSimilarArticles } from "@/server/queries/articles";
 
@@ -25,10 +27,11 @@ export async function makeDocumentation(
   chatId: string,
   opts: { regenerate?: boolean } = {},
 ): Promise<ActionResult<{ articleId: string; existing: boolean }>> {
+  const me = await requireUser();
   if (!z.uuid().safeParse(chatId).success) return fail("ID chat tidak valid.");
 
   const chat = await db.query.chats.findFirst({
-    where: and(eq(chats.id, chatId), isNull(chats.deletedAt)),
+    where: and(eq(chats.id, chatId), isNull(chats.deletedAt), chatAccess(me)),
     columns: { id: true, status: true },
   });
   if (!chat) return fail("Chat tidak ditemukan atau sudah dipindahkan ke Sampah.");
@@ -109,6 +112,7 @@ export async function makeDocumentation(
     status: "draft" as const,
     publishedAt: null,
     sourceChatId: chatId,
+    updatedBy: me.id,
     aiProvider: ai.name,
     aiModel: ai.model,
   };
@@ -119,7 +123,7 @@ export async function makeDocumentation(
     await db.update(articles).set(values).where(eq(articles.id, linked.id));
     articleId = linked.id;
   } else {
-    const [row] = await db.insert(articles).values(values).returning({ id: articles.id });
+    const [row] = await db.insert(articles).values({ ...values, authorId: me.id }).returning({ id: articles.id });
     articleId = row.id;
   }
 

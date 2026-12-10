@@ -47,7 +47,11 @@ export default async function ArticlePage({ params }: PageProps<"/articles/[id]"
         <ArticleBadges type={article.type} category={article.category} status={article.status} />
         <h1 className="text-3xl font-semibold tracking-tight">{article.title}</h1>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
-          <span>Diperbarui {formatDateTime(article.updatedAt)}</span>
+          {article.author ? <span>Dibuat oleh {article.author.name}</span> : null}
+          <span>
+            Diperbarui {formatDateTime(article.updatedAt)}
+            {article.updater ? ` oleh ${article.updater.name}` : ""}
+          </span>
           {article.publishedAt ? <span>Terbit {formatDateTime(article.publishedAt)}</span> : null}
           {article.sourceChat && !article.sourceChat.deletedAt ? (
             <Link

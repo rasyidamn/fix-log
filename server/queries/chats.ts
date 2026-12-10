@@ -4,6 +4,8 @@ import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { connection } from "next/server";
 import { z } from "zod";
 
+import { chatAccess, chatListScope, type ChatScope } from "@/server/auth/access";
+import { requireUser, type SessionUser } from "@/server/auth/dal";
 import { db, schema } from "@/server/db";
 
 const { chats, messages } = schema;
@@ -46,28 +48,34 @@ export function toMessageDTO(
 // nama tabel pada kolom di query satu tabel (chat_id = id akan salah merujuk ke messages).
 const messageCountSql = sql<number>`(select count(*)::int from messages m where m.chat_id = "chats"."id")`;
 
-export async function listChats() {
+/** Daftar chat: default milik sendiri; scope "all" (admin) menampilkan semua beserta pemiliknya. */
+export async function listChats(scope: ChatScope = "mine") {
   await connection();
+  const me = await requireUser();
   return db
     .select({
       id: chats.id,
       title: chats.title,
       status: chats.status,
       updatedAt: chats.updatedAt,
+      ownerName: schema.users.name,
       messageCount: messageCountSql,
       lastMessage: sql<string | null>`(select left(m.content, 160) from messages m where m.chat_id = "chats"."id" order by m.created_at desc limit 1)`,
     })
     .from(chats)
-    .where(isNull(chats.deletedAt))
+    .leftJoin(schema.users, eq(schema.users.id, chats.authorId))
+    .where(and(isNull(chats.deletedAt), chatListScope(me, scope)))
     .orderBy(desc(chats.updatedAt));
 }
 
 export async function getChatWithMessages(id: string) {
   await connection();
+  const me = await requireUser();
   if (!z.uuid().safeParse(id).success) return null;
   const chat = await db.query.chats.findFirst({
-    where: and(eq(chats.id, id), isNull(chats.deletedAt)),
+    where: and(eq(chats.id, id), isNull(chats.deletedAt), chatAccess(me)),
     with: {
+      author: { columns: { id: true, name: true } },
       messages: {
         orderBy: [asc(messages.createdAt)],
         with: {
@@ -83,8 +91,9 @@ export async function getChatWithMessages(id: string) {
   return chat ?? null;
 }
 
-export async function listTrashedChats() {
+export async function listTrashedChats(scope: ChatScope = "mine") {
   await connection();
+  const me = await requireUser();
   return db
     .select({
       id: chats.id,
@@ -94,13 +103,14 @@ export async function listTrashedChats() {
       messageCount: messageCountSql,
     })
     .from(chats)
-    .where(isNotNull(chats.deletedAt))
+    .where(and(isNotNull(chats.deletedAt), chatListScope(me, scope)))
     .orderBy(desc(chats.deletedAt));
 }
 
 /** Artikel (draf/terbit) yang dibuat dari chat ini, bila ada dan tidak di Sampah. */
 export async function getChatArticle(chatId: string) {
   await connection();
+  await requireUser();
   const row = await db.query.articles.findFirst({
     where: and(eq(schema.articles.sourceChatId, chatId), isNull(schema.articles.deletedAt)),
     columns: { id: true, status: true, title: true },
@@ -112,21 +122,25 @@ export async function getChatArticle(chatId: string) {
 /** Chat terbaru untuk sidebar. */
 export async function listRecentChats(limit = 15) {
   await connection();
+  const me = await requireUser();
   return db
     .select({ id: chats.id, title: chats.title, status: chats.status })
     .from(chats)
-    .where(isNull(chats.deletedAt))
+    .where(and(isNull(chats.deletedAt), chatListScope(me)))
     .orderBy(desc(chats.updatedAt))
     .limit(limit);
 }
 
-/** Satu lampiran beserta datanya (null bila tidak ada). */
-export async function getAttachment(id: string) {
-  await connection();
+/** Satu lampiran beserta datanya, bila user boleh membuka chat pemiliknya (null bila tidak). */
+export async function getAttachment(id: string, user: SessionUser) {
   if (!z.uuid().safeParse(id).success) return null;
-  const row = await db.query.messageAttachments.findFirst({
-    where: eq(schema.messageAttachments.id, id),
-    columns: { mediaType: true, data: true },
-  });
+  const { messageAttachments } = schema;
+  const [row] = await db
+    .select({ mediaType: messageAttachments.mediaType, data: messageAttachments.data })
+    .from(messageAttachments)
+    .innerJoin(messages, eq(messages.id, messageAttachments.messageId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
+    .where(and(eq(messageAttachments.id, id), chatAccess(user)))
+    .limit(1);
   return row ?? null;
 }

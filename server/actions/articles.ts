@@ -7,6 +7,7 @@ import { z } from "zod";
 import { fail, ok, type ActionResult } from "@/lib/action-result";
 import { docOrNull, docToText } from "@/lib/tiptap";
 import { articleInputSchema, publishIssues } from "@/lib/validation/article";
+import { requireAdmin, requireUser } from "@/server/auth/dal";
 import { db, schema } from "@/server/db";
 import {
   findSimilarArticles,
@@ -33,6 +34,7 @@ export async function saveArticle(
   raw: unknown,
   intent: "save" | "publish",
 ): Promise<ActionResult<{ id: string }>> {
+  const me = await requireUser();
   const parsed = articleInputSchema.safeParse(raw);
   if (!parsed.success) {
     const fieldErrors: Record<string, string> = {};
@@ -47,7 +49,7 @@ export async function saveArticle(
   const existing = id
     ? await db.query.articles.findFirst({
         where: and(eq(articles.id, id), isNull(articles.deletedAt)),
-        columns: { status: true, publishedAt: true },
+        columns: { status: true, publishedAt: true, publishedBy: true },
       })
     : undefined;
   if (id && !existing) return fail("Artikel tidak ditemukan atau sudah dipindahkan ke Sampah.");
@@ -73,6 +75,8 @@ export async function saveArticle(
     status,
     publishedAt:
       status === "published" ? (existing?.publishedAt ?? new Date()) : null,
+    publishedBy: status === "published" ? (existing?.publishedAt ? existing.publishedBy : me.id) : null,
+    updatedBy: me.id,
   } as const;
 
   let savedId: string;
@@ -80,7 +84,7 @@ export async function saveArticle(
     await db.update(articles).set(values).where(eq(articles.id, id));
     savedId = id;
   } else {
-    const [row] = await db.insert(articles).values(values).returning({ id: articles.id });
+    const [row] = await db.insert(articles).values({ ...values, authorId: me.id }).returning({ id: articles.id });
     savedId = row.id;
   }
 
@@ -89,10 +93,11 @@ export async function saveArticle(
 }
 
 export async function unpublishArticle(id: string): Promise<ActionResult> {
+  const me = await requireUser();
   if (!idSchema.safeParse(id).success) return fail("ID artikel tidak valid.");
   const res = await db
     .update(articles)
-    .set({ status: "draft", publishedAt: null })
+    .set({ status: "draft", publishedAt: null, publishedBy: null, updatedBy: me.id })
     .where(and(eq(articles.id, id), isNull(articles.deletedAt)))
     .returning({ id: articles.id });
   if (!res.length) return fail("Artikel tidak ditemukan.");
@@ -101,10 +106,11 @@ export async function unpublishArticle(id: string): Promise<ActionResult> {
 }
 
 export async function moveArticleToTrash(id: string): Promise<ActionResult> {
+  const me = await requireUser();
   if (!idSchema.safeParse(id).success) return fail("ID artikel tidak valid.");
   const res = await db
     .update(articles)
-    .set({ deletedAt: new Date() })
+    .set({ deletedAt: new Date(), updatedBy: me.id })
     .where(and(eq(articles.id, id), isNull(articles.deletedAt)))
     .returning({ id: articles.id });
   if (!res.length) return fail("Artikel tidak ditemukan.");
@@ -113,10 +119,11 @@ export async function moveArticleToTrash(id: string): Promise<ActionResult> {
 }
 
 export async function restoreArticle(id: string): Promise<ActionResult> {
+  const me = await requireUser();
   if (!idSchema.safeParse(id).success) return fail("ID artikel tidak valid.");
   const res = await db
     .update(articles)
-    .set({ deletedAt: null })
+    .set({ deletedAt: null, updatedBy: me.id })
     .where(and(eq(articles.id, id), isNotNull(articles.deletedAt)))
     .returning({ id: articles.id });
   if (!res.length) return fail("Artikel tidak ada di Sampah.");
@@ -126,6 +133,7 @@ export async function restoreArticle(id: string): Promise<ActionResult> {
 
 /** Hapus permanen. Hanya untuk artikel yang sudah ada di Sampah. */
 export async function deleteArticlePermanently(id: string): Promise<ActionResult> {
+  await requireAdmin();
   if (!idSchema.safeParse(id).success) return fail("ID artikel tidak valid.");
   const res = await db
     .delete(articles)
@@ -151,6 +159,7 @@ async function bothArticlesExist(a: string, b: string): Promise<boolean> {
 
 /** Tautkan dua artikel sebagai "Artikel terkait" (dua arah). */
 export async function linkArticles(a: string, b: string): Promise<ActionResult> {
+  await requireUser();
   if (!idSchema.safeParse(a).success || !idSchema.safeParse(b).success) return fail("ID artikel tidak valid.");
   if (a === b) return fail("Artikel tidak bisa ditautkan dengan dirinya sendiri.");
   if (!(await bothArticlesExist(a, b))) return fail("Artikel tidak ditemukan atau sudah dipindahkan ke Sampah.");
@@ -161,6 +170,7 @@ export async function linkArticles(a: string, b: string): Promise<ActionResult> 
 
 /** Lepas tautan "Artikel terkait". */
 export async function unlinkArticles(a: string, b: string): Promise<ActionResult> {
+  await requireUser();
   if (!idSchema.safeParse(a).success || !idSchema.safeParse(b).success) return fail("ID artikel tidak valid.");
   const { articleA, articleB } = linkPair(a, b);
   await db
@@ -180,6 +190,7 @@ export async function suggestRelated(
   id: string,
   q?: string,
 ): Promise<ActionResult<{ items: RelatedSuggestion[] }>> {
+  await requireUser();
   if (!idSchema.safeParse(id).success) return fail("ID artikel tidak valid.");
   const article = await db.query.articles.findFirst({
     where: and(eq(articles.id, id), isNull(articles.deletedAt)),

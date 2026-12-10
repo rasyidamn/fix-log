@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import type { ArticleCategory, ArticleStatus, ArticleType } from "@/lib/constants";
 import { HIGHLIGHT_END, HIGHLIGHT_START } from "@/lib/search";
+import { requireUser } from "@/server/auth/dal";
 import { db, schema } from "@/server/db";
 
 const { articles } = schema;
@@ -48,6 +49,7 @@ export async function searchArticles(
   params: ArticleSearchParams,
 ): Promise<ArticleListItem[]> {
   await connection();
+  await requireUser();
 
   const conditions: SQL[] = [isNull(articles.deletedAt)];
   if (params.type) conditions.push(eq(articles.type, params.type));
@@ -186,6 +188,7 @@ export async function findSimilarArticles(opts: {
 
 export async function getArticle(id: string, opts: { includeDeleted?: boolean } = {}) {
   await connection();
+  await requireUser();
   if (!uuidSchema.safeParse(id).success) return null;
 
   const row = await db.query.articles.findFirst({
@@ -193,7 +196,11 @@ export async function getArticle(id: string, opts: { includeDeleted?: boolean } 
       ? eq(articles.id, id)
       : and(eq(articles.id, id), isNull(articles.deletedAt)),
     columns: { searchVector: false },
-    with: { sourceChat: { columns: { id: true, title: true, deletedAt: true } } },
+    with: {
+      sourceChat: { columns: { id: true, title: true, deletedAt: true, authorId: true } },
+      author: { columns: { name: true } },
+      updater: { columns: { name: true } },
+    },
   });
   return row ?? null;
 }
@@ -202,6 +209,7 @@ export type ArticleDetail = NonNullable<Awaited<ReturnType<typeof getArticle>>>;
 
 export async function listTrashedArticles() {
   await connection();
+  await requireUser();
   return db
     .select({
       id: articles.id,
@@ -227,6 +235,7 @@ export type RelatedArticle = {
 /** Artikel yang ditautkan dengan artikel ini (dua arah), tidak termasuk yang di Sampah. */
 export async function getRelatedArticles(id: string): Promise<RelatedArticle[]> {
   await connection();
+  await requireUser();
   if (!uuidSchema.safeParse(id).success) return [];
   const { articleLinks } = schema;
   const links = await db

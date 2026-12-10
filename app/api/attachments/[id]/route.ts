@@ -1,10 +1,13 @@
 import { isImageMediaType } from "@/lib/attachments";
+import { getApiUser } from "@/server/auth/dal";
 import { getAttachment } from "@/server/queries/chats";
 
 /** GET /api/attachments/<id>: gambar lampiran pesan chat. */
 export async function GET(_request: Request, ctx: RouteContext<"/api/attachments/[id]">) {
+  const user = await getApiUser();
+  if (!user) return new Response("Silakan login terlebih dahulu.", { status: 401 });
   const { id } = await ctx.params;
-  const file = await getAttachment(id);
+  const file = await getAttachment(id, user);
   if (!file || !isImageMediaType(file.mediaType)) {
     return new Response("Lampiran tidak ditemukan.", { status: 404 });
   }

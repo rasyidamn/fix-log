@@ -32,8 +32,9 @@ cp .env.example .env        # lalu sesuaikan isinya
 pnpm db:up                  # jalankan PostgreSQL (Docker) di localhost:5433
 pnpm db:migrate             # terapkan migrasi
 pnpm db:seed                # isi contoh artikel IT (aman dijalankan berulang)
+pnpm user:create            # buat akun admin pertama (interaktif)
 
-pnpm dev                    # http://localhost:3000
+pnpm dev                    # http://localhost:3000 → login
 ```
 
 PostgreSQL dari Docker dipetakan ke port **5433** agar tidak bentrok dengan PostgreSQL lokal di 5432.
@@ -50,6 +51,7 @@ PostgreSQL dari Docker dipetakan ke port **5433** agar tidak bentrok dengan Post
 | `pnpm db:migrate` | Menerapkan migrasi yang belum dijalankan |
 | `pnpm db:seed` | Menambahkan contoh artikel (judul yang sudah ada dilewati) |
 | `pnpm db:studio` | Membuka Drizzle Studio untuk melihat isi database |
+| `pnpm user:create` | Membuat akun admin dari terminal; `--username x --reset` untuk memulihkan akun yang lupa password |
 
 ## Migrasi database
 
@@ -65,9 +67,10 @@ Untuk SQL yang tidak bisa dibuat otomatis oleh Drizzle (trigger, extension), bua
 ### Ringkasan skema
 
 - **articles**: artikel wiki/SOP. `solution` disimpan sebagai JSON Tiptap, `solution_text` adalah teks polosnya. `search_vector` (tsvector + GIN index) diisi otomatis oleh trigger dari title, keywords, symptoms, cause, dan solution_text, memakai konfigurasi `simple` (kata/kode error persis) dan `indonesian` (stemming).
-- **chats**: sesi chat (`open` / `resolved`).
+- **users** / **sessions**: akun lokal dan sesi login (lihat [Login & akun](#login--akun)).
+- **chats**: sesi chat (`open` / `resolved`). `author_id` = pemilik chat (null untuk chat sebelum ada login).
 - **messages**: pesan chat, termasuk `ai_provider` dan `ai_model` untuk pesan dari AI.
-- `deleted_at` di articles & chats untuk soft delete (Sampah). `author_id` disiapkan untuk autentikasi nanti.
+- `deleted_at` di articles & chats untuk soft delete (Sampah). Artikel mencatat `author_id`, `updated_by`, `published_by`.
 - Ekstensi `vector` (pgvector) sudah aktif; kolom embedding ditambahkan di tahap 2.
 
 ## Alur kerja
@@ -112,11 +115,36 @@ Status "sedang menjawab" disimpan di memori proses server, sehingga hanya cocok 
 | `/chat/[id]` | Percakapan dengan AI |
 | `POST /api/chats/stream` | Endpoint streaming jawaban AI (dipakai halaman chat) |
 | `/trash` | Sampah: pulihkan atau hapus permanen (artikel & chat) |
+| `/login` | Masuk |
+| `/akun`, `/akun/password` | Sesi login aktif, ganti password |
+| `/admin/users` | Kelola user (admin): tambah, reset password, nonaktifkan |
 
 **Aturan terbit:** draf boleh disimpan walau belum lengkap. Untuk terbit, solusi/langkah wajib diisi; artikel **wiki** juga wajib punya gejala dan penyebab.
 
 **Pencarian:** mendukung kata persis (kode error seperti `0x0000011b`), sebagian kata (`print` → printer), stemming Bahasa Indonesia (`terkunci` → kunci), `"frasa persis"`, dan pengecualian `-kata`.
 Stemmer bawaan PostgreSQL tidak sempurna untuk semua imbuhan (mis. `mengunci` tidak cocok dengan `kunci`), jadi isi **keywords** dengan istilah yang biasa dicari.
+
+## Login & akun
+
+Semua halaman dan API butuh login dengan **akun lokal FixLog** (tidak terhubung ke AD/M365).
+
+- **Admin pertama** dibuat dari terminal: `pnpm user:create`. User berikutnya ditambahkan admin di **Kelola user**
+  dengan password sementara; user wajib menggantinya saat login pertama.
+- **Peran:** saat ini semua user adalah Admin. Hapus permanen artikel di Sampah hanya untuk admin.
+- **Chat bersifat pribadi:** daftar chat dan sidebar hanya menampilkan chat milik sendiri. Admin bisa melihat
+  semua lewat **Chat → Semua orang**. Chat lama (sebelum ada login) tidak punya pemilik dan hanya muncul di sana.
+- **Artikel milik bersama:** semua user bisa membaca, mengubah, dan menerbitkan; halaman artikel menampilkan
+  siapa pembuat dan pengubah terakhir.
+- **Sesi:** cookie `fixlog_session` (httpOnly) berlaku 30 hari; di database hanya disimpan hash token. Reset
+  password atau menonaktifkan user langsung mengeluarkan semua sesinya. Login gagal 5× (per username + IP)
+  diblokir 15 menit.
+- **Lupa password admin satu-satunya:** `pnpm user:create --username <nama> --reset`.
+- **HTTP di LAN:** password terkirim tanpa enkripsi bila dibuka lewat `http://<ip>`. Untuk pemakaian luas,
+  pasang HTTPS (reverse proxy); cookie otomatis memakai `Secure` bila request lewat HTTPS (`X-Forwarded-Proto`).
+
+Kode: `proxy.ts` (cek cepat cookie), `server/auth/` (password scrypt, sesi, DAL `requireUser`/`requireAdmin`,
+akses chat), `server/actions/auth.ts` & `users.ts`. Setiap server action, query, dan route handler memanggil
+`requireUser()`/`requireAdmin()` sendiri; jangan mengandalkan `proxy.ts` saja.
 
 ## Struktur folder
 

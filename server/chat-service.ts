@@ -12,6 +12,8 @@ import {
   MAX_IMAGES_PER_MESSAGE,
   type ImageMediaType,
 } from "@/lib/attachments";
+import { chatAccess } from "@/server/auth/access";
+import type { SessionUser } from "@/server/auth/dal";
 import { db, schema } from "@/server/db";
 
 const { chats, messages } = schema;
@@ -82,10 +84,10 @@ export async function loadHistory(chatId: string): Promise<ChatMessage[]> {
 }
 
 /** Chat yang masih terbuka (bukan selesai/di Sampah), atau pesan error dalam Bahasa Indonesia. */
-export async function getOpenChat(chatId: string) {
+export async function getOpenChat(chatId: string, user: SessionUser) {
   if (!chatIdSchema.safeParse(chatId).success) return { error: "ID chat tidak valid." } as const;
   const chat = await db.query.chats.findFirst({
-    where: and(eq(chats.id, chatId), isNull(chats.deletedAt)),
+    where: and(eq(chats.id, chatId), isNull(chats.deletedAt), chatAccess(user)),
     columns: { id: true, status: true },
   });
   if (!chat) return { error: "Chat tidak ditemukan atau sudah dipindahkan ke Sampah." } as const;

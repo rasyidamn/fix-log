@@ -8,6 +8,7 @@ import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE } from "@/lib/attachments";
 import type { ChatStreamEvent } from "@/lib/chat-stream";
 import { chatIdSchema, contentSchema, getOpenChat, imagesSchema, loadHistory, makeTitle } from "@/server/chat-service";
 import { activeStreams } from "@/server/active-streams";
+import { getApiUser } from "@/server/auth/dal";
 import { db, schema } from "@/server/db";
 import { findSimilarArticles } from "@/server/queries/articles";
 import { toMessageDTO } from "@/server/queries/chats";
@@ -54,6 +55,8 @@ function sameOrigin(request: Request): boolean {
  */
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return json(403, "Permintaan ditolak.");
+  const user = await getApiUser();
+  if (!user) return json(401, "Sesi login berakhir. Muat ulang halaman lalu login kembali.");
   // Gambar dikirim sebagai base64 (±4/3 ukuran asli); tolak body yang jelas kebesaran.
   if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
     return json(413, "Lampiran terlalu besar.");
@@ -78,12 +81,12 @@ export async function POST(request: Request) {
   let chatId: string;
   if (req.action === "send" && !req.chatId) {
     const title = makeTitle(req.content, req.images.length);
-    const [chat] = await db.insert(chats).values({ title }).returning({ id: chats.id });
+    const [chat] = await db.insert(chats).values({ title, authorId: user.id }).returning({ id: chats.id });
     chatId = chat.id;
     pre.push({ type: "chat", chatId, title });
   } else {
     chatId = req.chatId!;
-    const found = await getOpenChat(chatId);
+    const found = await getOpenChat(chatId, user);
     if ("error" in found) return json(409, found.error ?? "Chat tidak valid.");
   }
 

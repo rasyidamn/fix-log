@@ -68,7 +68,16 @@ function ActiveNavItems() {
   return <NavItems pathname={usePathname()} />;
 }
 
-export function AppSidebar({ footer, recentChats }: { footer?: ReactNode; recentChats?: ReactNode }) {
+export function AppSidebar({
+  footer,
+  recentChats,
+  account,
+}: {
+  footer?: ReactNode;
+  recentChats?: ReactNode;
+  /** Menu akun (nama user, Akun, Kelola user, Keluar). */
+  account?: ReactNode;
+}) {
   const { setOpenMobile } = useSidebar();
   return (
     <Sidebar>
@@ -106,6 +115,7 @@ export function AppSidebar({ footer, recentChats }: { footer?: ReactNode; recent
         ) : null}
       </SidebarContent>
       <SidebarFooter>
+        {account}
         <div className="flex items-end gap-1">
           <div className="min-w-0 flex-1">{footer}</div>
           <ThemeToggle />

@@ -9,6 +9,8 @@ import { reviseArticle, type ArticleAssistContext, type ArticleRevision } from "
 import { formatConversation } from "@/lib/ai/summarize";
 import { imagePlaceholder } from "@/lib/attachments";
 import { ARTICLE_CATEGORIES, ARTICLE_TYPES } from "@/lib/constants";
+import { chatAccess } from "@/server/auth/access";
+import { requireUser, type SessionUser } from "@/server/auth/dal";
 import { db, schema } from "@/server/db";
 import { getRelatedArticles } from "@/server/queries/articles";
 
@@ -38,7 +40,7 @@ const inputSchema = z.object({
   }),
 });
 
-async function loadContext(articleId: string): Promise<ArticleAssistContext> {
+async function loadContext(articleId: string, me: SessionUser): Promise<ArticleAssistContext> {
   const article = await db.query.articles.findFirst({
     where: and(eq(articles.id, articleId), isNull(articles.deletedAt)),
     columns: { sourceChatId: true },
@@ -46,7 +48,14 @@ async function loadContext(articleId: string): Promise<ArticleAssistContext> {
   if (!article) return {};
 
   let sourceChat: string | null = null;
-  if (article.sourceChatId) {
+  // Chat asal hanya dibaca bila user boleh membuka chat itu (chat bersifat pribadi).
+  const chatAllowed = article.sourceChatId
+    ? await db.query.chats.findFirst({
+        where: and(eq(schema.chats.id, article.sourceChatId), chatAccess(me)),
+        columns: { id: true },
+      })
+    : null;
+  if (article.sourceChatId && chatAllowed) {
     const history = await db.query.messages.findMany({
       where: eq(messages.chatId, article.sourceChatId),
       orderBy: [asc(messages.createdAt)],
@@ -71,13 +80,14 @@ async function loadContext(articleId: string): Promise<ArticleAssistContext> {
  * user meninjau, menerapkan di form, lalu menyimpan sendiri.
  */
 export async function assistArticle(raw: unknown): Promise<ActionResult<ArticleRevision>> {
+  const me = await requireUser();
   const parsed = inputSchema.safeParse(raw);
   if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? "Permintaan tidak valid.");
   const { articleId, instruction, current } = parsed.data;
 
   let ai: AIProvider | null = null;
   try {
-    const context = articleId ? await loadContext(articleId) : {};
+    const context = articleId ? await loadContext(articleId, me) : {};
     ai = getAI();
     return ok(await reviseArticle(ai, instruction, current, context));
   } catch (err) {
